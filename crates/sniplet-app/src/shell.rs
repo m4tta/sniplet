@@ -139,14 +139,20 @@ pub fn install(editor: &mut Editor) {
     #[cfg(not(target_os = "linux"))]
     {
         let inbox = editor.inbox.clone();
+        // A left or right click on the icon opens the panel, and another click closes it.
         tray_icon::TrayIconEvent::set_event_handler(Some(move |event| {
-            if let tray_icon::TrayIconEvent::Click {
+            use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+            if let TrayIconEvent::Click {
                 rect,
-                button_state: tray_icon::MouseButtonState::Up,
+                button: MouseButton::Left | MouseButton::Right,
+                button_state,
                 ..
             } = event
             {
-                inbox.send(move |editor, _| crate::tray_panel::toggle(rect, editor));
+                inbox.send(move |editor, _| match button_state {
+                    MouseButtonState::Down => crate::tray_panel::press(),
+                    MouseButtonState::Up => crate::tray_panel::release(rect, editor),
+                });
             }
         }));
     }

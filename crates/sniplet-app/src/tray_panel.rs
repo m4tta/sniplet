@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rune::{AppSpec, Cx, El, Key, KeyEvent, Tx, WindowHandle, WindowOptions, WindowSpec};
+use rune::{
+    AppSpec, Cx, El, Key, KeyEvent, MacWindowOptions, Tx, WindowHandle, WindowOptions, WindowSpec,
+};
 use sniplet_platform::{HotkeySettings, ThemePreference};
 
 use crate::{
@@ -17,33 +19,47 @@ use crate::{
 
 /// Distance kept between the panel, the tray icon, and the display edges.
 const MARGIN: f32 = 8.0;
-/// A click on the tray icon first deactivates an open panel, closing it, and
-/// arrives here shortly after. That click must not reopen the panel.
+/// A press on the tray icon first takes focus from an open panel, closing it, and arrives here
+/// shortly after. That press must not reopen the panel.
 const REOPEN_GUARD: Duration = Duration::from_millis(250);
 /// How long a closed panel takes to leave the screen: a few display frames.
 const PANEL_LEAVES: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Lifecycle<W> {
-    Closed { closed_at: Option<Instant> },
+    /// `armed`: the last press on the icon found the panel closed, so its release opens it.
+    Closed {
+        closed_at: Option<Instant>,
+        armed: bool,
+    },
     Open(W),
 }
 
-#[derive(Debug, PartialEq)]
-enum Click<W> {
-    Open,
-    Close(W),
-    Ignore,
-}
-
 impl<W: Clone> Lifecycle<W> {
-    fn click(&self, now: Instant) -> Click<W> {
+    const CLOSED: Self = Self::Closed {
+        closed_at: None,
+        armed: false,
+    };
+
+    /// A press on the tray icon. Returns the open panel, which the press closes. A closed panel
+    /// opens on release, unless the press itself just closed it by taking its focus. The press
+    /// decides, so a slow click cannot outlast the guard and reopen the panel.
+    fn press(&mut self, now: Instant) -> Option<W> {
         match self {
-            Self::Open(window) => Click::Close(window.clone()),
-            Self::Closed {
-                closed_at: Some(closed_at),
-            } if now.saturating_duration_since(*closed_at) < REOPEN_GUARD => Click::Ignore,
-            Self::Closed { .. } => Click::Open,
+            Self::Open(window) => Some(window.clone()),
+            Self::Closed { closed_at, armed } => {
+                *armed =
+                    !closed_at.is_some_and(|at| now.saturating_duration_since(at) < REOPEN_GUARD);
+                None
+            }
+        }
+    }
+
+    /// The press is released: true when it should open the panel.
+    fn release(&mut self) -> bool {
+        match self {
+            Self::Closed { armed, .. } => std::mem::take(armed),
+            Self::Open(_) => false,
         }
     }
 }
@@ -58,21 +74,23 @@ struct Open {
 
 thread_local! {
     // Every Rune window runs on the UI thread, so the panel's lifecycle lives there.
-    static PANEL: RefCell<Lifecycle<Open>> = const { RefCell::new(Lifecycle::Closed { closed_at: None }) };
+    static PANEL: RefCell<Lifecycle<Open>> = const { RefCell::new(Lifecycle::CLOSED) };
     static NEXT_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
 }
 
-/// The tray icon was clicked at `rect`, in physical pixels: open the panel there, or close it.
-pub(crate) fn toggle(rect: tray_icon::Rect, editor: &mut Editor) {
-    match PANEL.with(|panel| panel.borrow().click(Instant::now())) {
-        Click::Ignore => {}
-        Click::Close(open) => {
-            closed(open.id);
-            open.window.close();
-        }
-        Click::Open => {
-            open_beside(rect, editor);
-        }
+/// A left or right button went down on the tray icon: close the panel if it is open.
+pub(crate) fn press() {
+    if let Some(open) = PANEL.with(|panel| panel.borrow_mut().press(Instant::now())) {
+        closed(open.id);
+        open.window.close();
+    }
+}
+
+/// The button came up on the tray icon at `rect`, in physical pixels: open the panel there if
+/// the press found it closed.
+pub(crate) fn release(rect: tray_icon::Rect, editor: &mut Editor) {
+    if PANEL.with(|panel| panel.borrow_mut().release()) {
+        open_beside(rect, editor);
     }
 }
 
@@ -109,6 +127,7 @@ fn closed(id: u64) {
         if current {
             *panel = Lifecycle::Closed {
                 closed_at: Some(Instant::now()),
+                armed: false,
             };
         }
         current
@@ -139,41 +158,31 @@ fn open(position: (i32, i32), size: (f32, f32), editor: &Editor) {
         WindowSpec::new(format!("tray-panel-{id}"), spec)
             .state(state)
             .on_focus(|panel, focused, tx| {
-                if !focused && !still_key(panel.id) {
+                if !focused {
                     panel.dismiss(tx);
                 }
             })
             .on_created(|window| hide_from_taskbar(&window))
-            .options(WindowOptions {
-                transparent: true,
-                borderless: true,
-                always_on_top: true,
-                resizable: false,
-                position: Some(position),
-                min_size: Some(size),
-                max_size: Some(size),
-                ..Default::default()
-            }),
+            // On macOS a nonactivating panel takes the keyboard without activating the app,
+            // which macOS can refuse from a menu bar click. Then a click anywhere else takes
+            // its focus and closes it.
+            .configured_options(
+                WindowOptions {
+                    transparent: true,
+                    borderless: true,
+                    always_on_top: true,
+                    resizable: false,
+                    position: Some(position),
+                    min_size: Some(size),
+                    max_size: Some(size),
+                    ..Default::default()
+                }
+                .macos(MacWindowOptions::default().nonactivating_panel(true)),
+            ),
     );
     window.focus();
     PANEL.with(|panel| *panel.borrow_mut() = Lifecycle::Open(Open { id, window }));
     crate::shell::show_tray_tooltip(false);
-}
-
-/// Whether panel `id` is still AppKit's key window. Just after the panel opens, winit sends a
-/// stale focus loss from its hidden source window while the panel stays key. Rune skips it
-/// only for its native panels, so without this check the menu closes as soon as it opens.
-#[cfg(target_os = "macos")]
-fn still_key(id: u64) -> bool {
-    PANEL.with(|panel| match &*panel.borrow() {
-        Lifecycle::Open(open) if open.id == id => crate::macos::is_key(&open.window),
-        _ => false,
-    })
-}
-
-#[cfg(not(target_os = "macos"))]
-fn still_key(_: u64) -> bool {
-    false
 }
 
 /// Keep the panel off the taskbar, as a pop-up menu is: a tool window gets no button.
@@ -402,24 +411,29 @@ mod tests {
     }
 
     #[test]
-    fn a_click_right_after_the_panel_closed_does_not_reopen_it() {
+    fn a_press_opens_a_closed_panel_on_release_and_closes_an_open_one_at_once() {
+        let now = Instant::now();
+        let mut panel = Lifecycle::<u32>::CLOSED;
+        assert_eq!(panel.press(now), None);
+        assert!(panel.release());
+        // The release is spent, so another release alone opens nothing.
+        assert!(!panel.release());
+        let mut panel = Lifecycle::Open(7_u32);
+        assert_eq!(panel.press(now), Some(7));
+        assert!(!panel.release());
+    }
+
+    #[test]
+    fn a_press_that_took_focus_from_the_panel_does_not_reopen_it_however_long_it_is_held() {
         let closed_at = Instant::now();
-        let closed = Lifecycle::<u32>::Closed {
+        let mut panel = Lifecycle::<u32>::Closed {
             closed_at: Some(closed_at),
+            armed: false,
         };
-        assert_eq!(
-            closed.click(closed_at + Duration::from_millis(100)),
-            Click::Ignore
-        );
-        assert_eq!(
-            closed.click(closed_at + Duration::from_millis(300)),
-            Click::Open
-        );
-        assert_eq!(
-            Lifecycle::<u32>::Closed { closed_at: None }.click(closed_at),
-            Click::Open
-        );
-        assert_eq!(Lifecycle::Open(7_u32).click(closed_at), Click::Close(7));
+        assert_eq!(panel.press(closed_at + Duration::from_millis(20)), None);
+        assert!(!panel.release());
+        assert_eq!(panel.press(closed_at + Duration::from_millis(300)), None);
+        assert!(panel.release());
     }
 
     #[test]
