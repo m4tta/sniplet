@@ -1,7 +1,8 @@
 //! Guides the user to the macOS Screen Recording permission when Sniplet starts without it,
 //! or when a capture starts without it. With no image open, a setup card takes the welcome
 //! screen's place. A capture shows the card over an open image too. Otherwise, with an image
-//! open, a line at the top of the canvas says what to do.
+//! open, a line at the top of the canvas says what to do. An automatic scrolling capture
+//! without Accessibility opens the same System Settings guide for that permission.
 use rune::{El, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
@@ -52,9 +53,57 @@ const SETTINGS_URL: &str =
 
 const MESSAGE: &str = "To capture, allow Sniplet in System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen Sniplet.";
 
+/// The macOS permissions that have a guide. The values match `SnipletPermission` in
+/// `native/permission_guide.m`.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+enum Permission {
+    ScreenRecording = 1,
+    Accessibility = 2,
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    /// Opens System Settings at the list for a `Permission` and floats a panel beside it
+    /// with a Sniplet tile to drag into the list. See `native/permission_guide.m`.
+    fn sniplet_show_permission_guide(permission: i32);
+    /// Whether macOS lets Sniplet post input events, read fresh each time.
+    fn sniplet_accessibility_trusted() -> bool;
+}
+
+/// Shows the guide for `permission`. AppKit needs the main thread, where commands and
+/// button presses run, so elsewhere this returns false and shows nothing.
+#[cfg(target_os = "macos")]
+fn show_guide(permission: Permission) -> bool {
+    if objc2::MainThreadMarker::new().is_none() {
+        return false;
+    }
+    // SAFETY: this runs on the main thread, as AppKit needs, and passes a known value.
+    unsafe { sniplet_show_permission_guide(permission as i32) };
+    true
+}
+
+/// Call before an automatic scrolling capture, which moves the pointer and scrolls. macOS
+/// drops those events without the Accessibility permission, so this shows the guide instead
+/// and returns false. Unlike Screen Recording, the grant applies without a restart.
+pub fn allows_input(s: &mut Editor) -> bool {
+    #[cfg(target_os = "macos")]
+    // SAFETY: the call takes no arguments and only reads the trust state.
+    if !unsafe { sniplet_accessibility_trusted() } && show_guide(Permission::Accessibility) {
+        s.status = "To scroll for you, Sniplet needs Accessibility. Allow it in System Settings, then start the capture again.".into();
+        return false;
+    }
+    let _ = s;
+    true
+}
+
 fn open_settings(s: &mut Editor) {
     if let Some(access) = &mut s.screen_access {
         access.settings_opened = true;
+    }
+    #[cfg(target_os = "macos")]
+    if show_guide(Permission::ScreenRecording) {
+        return;
     }
     if let Err(error) = std::process::Command::new("open").arg(SETTINGS_URL).spawn() {
         s.status = format!("Could not open System Settings: {error}");
@@ -151,7 +200,7 @@ pub fn setup_card(access: &ScreenAccess, has_image: bool, k: &Kit) -> El {
             2,
             if opened { Mark::Current } else { Mark::Next },
             "Turn on Sniplet",
-            Some("Find Sniplet in the list and turn on its switch."),
+            Some("Drag Sniplet into the list, or turn on its switch if it is there."),
             None,
         ))
         .child(if has_image {
