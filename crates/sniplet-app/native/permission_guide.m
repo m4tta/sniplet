@@ -1,5 +1,5 @@
-// The Screen Recording guide: opens System Settings at the Screen & System Audio
-// Recording list and floats a panel beside it with a Sniplet tile to drag into that
+// The permission guide: opens System Settings at the Privacy & Security list that a
+// permission lives in and floats a panel beside it with a Sniplet tile to drag into that
 // list. The tile flies from the click in Sniplet's window to the panel, the panel
 // follows the System Settings window, and it closes when macOS reports the grant.
 //
@@ -7,12 +7,20 @@
 // MIT License, Copyright (c) 2026 Christopher Langton.
 
 #import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreImage/CoreImage.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 
+/// The permissions Sniplet asks for. The values match `Permission` in screen_access.rs.
+typedef NS_ENUM(NSInteger, SnipletPermission) {
+    SnipletPermissionScreenRecording = 1,
+    SnipletPermissionAccessibility = 2,
+};
+
 static NSPanel *guidePanel;
+static SnipletPermission activePermission;
 static NSTimer *guideTimer;
 static BOOL sawSettingsWindow;
 /// The pane the guide points at, opened again when Settings is closed under
@@ -37,7 +45,6 @@ static const CFTimeInterval flightDuration = 0.62;
 static const CFTimeInterval flightPatience = 4;
 
 static NSString *const settingsBundleID = @"com.apple.systempreferences";
-static NSString *const listName = @"Screen & System Audio Recording";
 /// Bumped by every pane request, so an older request's retries stand down.
 static NSUInteger settingsRequest;
 
@@ -55,6 +62,34 @@ static NSString *appName(NSURL *bundleURL) {
         name = name.stringByDeletingPathExtension;
     }
     return name.length > 0 ? name : @"Sniplet";
+}
+
+/// macOS 27 renamed the Accessibility list to Device Control and Data Access.
+static BOOL accessibilityRenamed(void) {
+    NSOperatingSystemVersion version = {27, 0, 0};
+    return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:version];
+}
+
+/// macOS 27.3 renamed the list again to System & App Protection Override and
+/// stopped accepting tiles dragged into it; the pane adds apps with its own +
+/// control instead. macOS 27.0 through 27.2 still takes the dragged tile.
+static BOOL accessibilityProtected(void) {
+    NSOperatingSystemVersion version = {27, 3, 0};
+    return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:version];
+}
+
+/// The name of the Privacy & Security list the active permission lives in.
+static NSString *listName(void) {
+    switch (activePermission) {
+        case SnipletPermissionScreenRecording:
+            return @"Screen & System Audio Recording";
+        case SnipletPermissionAccessibility:
+            if (accessibilityProtected()) {
+                return @"System & App Protection Override";
+            }
+            return accessibilityRenamed() ? @"Device Control and Data Access" : @"Accessibility";
+    }
+    return @"Privacy & Security";
 }
 
 static BOOL isDark(NSAppearance *appearance) {
@@ -324,6 +359,22 @@ static BOOL screenRecordingGranted(void) {
     return status >= 0 ? status == 0 : CGPreflightScreenCaptureAccess();
 }
 
+static BOOL permissionGranted(void) {
+    switch (activePermission) {
+        case SnipletPermissionScreenRecording:
+            return screenRecordingGranted();
+        case SnipletPermissionAccessibility:
+            // Read fresh each time, so a grant made while Sniplet runs closes the guide.
+            return AXIsProcessTrusted();
+    }
+    return NO;
+}
+
+/// Whether the Accessibility list holds the dragged tile on this macOS. 27.3 refuses it.
+static BOOL dragSupported(void) {
+    return activePermission != SnipletPermissionAccessibility || !accessibilityProtected();
+}
+
 static void endFlight(void) {
     [flightTimer invalidate];
     flightTimer = nil;
@@ -477,7 +528,7 @@ static void beginFlight(NSPoint origin, NSURL *bundleURL, NSSize tileSize) {
 }
 
 static void updateGuidePosition(void) {
-    if (screenRecordingGranted()) {
+    if (permissionGranted()) {
         closeGuide();
         return;
     }
@@ -523,12 +574,27 @@ static void updateGuidePosition(void) {
         screen = NSScreen.mainScreen;
     }
     NSRect visible = screen != nil ? screen.visibleFrame : settings;
-    // Bottom right of the Settings window, under the list it points up at.
-    CGFloat x = NSMaxX(settings) - size.width - 16;
-    CGFloat y = NSMinY(settings) + 16;
-    x = MIN(MAX(x, NSMinX(visible) + 8), NSMaxX(visible) - size.width - 8);
-    y = MIN(MAX(y, NSMinY(visible) + 8), NSMaxY(visible) - size.height - 8);
-    [guidePanel setFrameOrigin:NSMakePoint(x, y)];
+    if (!dragSupported()) {
+        // macOS 27.3's System & App Protection Override keeps its own + and
+        // list controls at the bottom of the window, so the bar sits outside
+        // the window: below it when there is room, above it when there is not,
+        // never over its list.
+        CGFloat x = NSMidX(settings) - size.width / 2;
+        x = MIN(MAX(x, NSMinX(visible) + 8), NSMaxX(visible) - size.width - 8);
+        CGFloat y = NSMinY(settings) - size.height - 16;
+        if (y < NSMinY(visible) + 8) {
+            CGFloat above = NSMaxY(settings) + 16;
+            y = above <= NSMaxY(visible) - size.height - 8 ? above : NSMinY(visible) + 8;
+        }
+        [guidePanel setFrameOrigin:NSMakePoint(x, y)];
+    } else {
+        // Bottom right of the Settings window, under the list it points up at.
+        CGFloat x = NSMaxX(settings) - size.width - 16;
+        CGFloat y = NSMinY(settings) + 16;
+        x = MIN(MAX(x, NSMinX(visible) + 8), NSMaxX(visible) - size.width - 8);
+        y = MIN(MAX(y, NSMinY(visible) + 8), NSMaxY(visible) - size.height - 8);
+        [guidePanel setFrameOrigin:NSMakePoint(x, y)];
+    }
     if (flightPanel != nil && flightStartedAt == 0) {
         flightStartedAt = CACurrentMediaTime();
     }
@@ -538,29 +604,60 @@ static void updateGuidePosition(void) {
     [guidePanel orderFrontRegardless];
 }
 
-/// Opens System Settings at the Screen Recording list and shows the guide beside it.
-/// A development binary has no bundle to list, so it gets the pane alone.
-/// Must run on the main thread.
-void sniplet_show_screen_recording_guide(void) {
+/// Whether macOS trusts Sniplet to post input events (Accessibility), read fresh.
+bool sniplet_accessibility_trusted(void) {
+    return AXIsProcessTrusted();
+}
+
+/// Opens System Settings at the list for `permission` (a `SnipletPermission`) and shows
+/// the guide beside it. A development binary has no bundle to list, so it gets the pane
+/// alone. Must run on the main thread.
+void sniplet_show_permission_guide(int permission) {
     NSCAssert(NSThread.isMainThread, @"permission guide must run on the main thread");
     NSPoint click = NSEvent.mouseLocation;
     BOOL fly = clickInAppWindow(click) &&
                !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     closeGuide();
+    activePermission = (SnipletPermission)permission;
     guideReopens = 0;
 
     NSURL *bundleURL = NSBundle.mainBundle.bundleURL.standardizedURL;
-    NSURL *settingsURL = [NSURL URLWithString:
-        @"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture"];
+    NSString *pane = activePermission == SnipletPermissionAccessibility
+        ? @"Privacy_Accessibility"
+        : @"Privacy_ScreenCapture";
+    NSURL *settingsURL = [NSURL URLWithString:[NSString stringWithFormat:
+        @"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?%@", pane]];
+    BOOL draggable = dragSupported();
+    if (!draggable) {
+        // macOS 27.3 adds the app from the Privacy & Security notification that
+        // this request posts, or with the pane's own + control.
+        NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+    }
     openSettingsPane(settingsURL);
     guideSettingsURL = settingsURL;
     if (![bundleURL.pathExtension.lowercaseString isEqualToString:@"app"]) {
         return;
     }
 
-    NSString *text = [NSString stringWithFormat:@"↑  Drag %@ into the %@ list above",
-                                                appName(bundleURL), listName];
-    NSSize panelSize = NSMakeSize(480, 116);
+    NSString *name = appName(bundleURL);
+    NSFont *instructionFont = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    NSString *text;
+    NSSize panelSize;
+    if (draggable) {
+        text = [NSString stringWithFormat:@"↑  Drag %@ into the %@ list above", name, listName()];
+        panelSize = NSMakeSize(480, 116);
+    } else {
+        text = [NSString stringWithFormat:
+            @"Click the Privacy & Security notification, or add %@ with + in %@",
+            name, listName()];
+        CGFloat width = ceil([text sizeWithAttributes:@{ NSFontAttributeName: instructionFont }].width) + 36;
+        NSScreen *mainScreen = NSScreen.mainScreen;
+        if (mainScreen != nil) {
+            width = MIN(width, mainScreen.visibleFrame.size.width - 32);
+        }
+        panelSize = NSMakeSize(MAX(width, 320), 52);
+    }
     guidePanel = [[NSPanel alloc]
         initWithContentRect:NSMakeRect(0, 0, panelSize.width, panelSize.height)
                   styleMask:NSWindowStyleMaskBorderless |
@@ -581,23 +678,27 @@ void sniplet_show_screen_recording_guide(void) {
     NSView *content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, panelSize.width, panelSize.height)];
     content.wantsLayer = YES;
     content.layer.backgroundColor = NSColor.controlBackgroundColor.CGColor;
-    content.layer.cornerRadius = 20;
+    content.layer.cornerRadius = draggable ? 20 : 14;
     content.layer.borderWidth = 1;
     content.layer.borderColor = [NSColor colorWithWhite:0 alpha:0.10].CGColor;
 
     NSTextField *instruction = [NSTextField labelWithString:text];
-    instruction.frame = NSMakeRect(18, 73, panelSize.width - 36, 24);
-    instruction.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    instruction.frame = draggable
+        ? NSMakeRect(18, 73, panelSize.width - 36, 24)
+        : NSMakeRect(18, (panelSize.height - 24) / 2, panelSize.width - 36, 24);
+    instruction.font = instructionFont;
     instruction.textColor = NSColor.labelColor;
     [content addSubview:instruction];
 
-    SnipletDragView *dragView = [[SnipletDragView alloc]
-        initWithFrame:NSMakeRect(18, 17, panelSize.width - 36, 44)
-             bundleURL:bundleURL];
-    [content addSubview:dragView];
-    guideTile = dragView;
+    if (draggable) {
+        SnipletDragView *dragView = [[SnipletDragView alloc]
+            initWithFrame:NSMakeRect(18, 17, panelSize.width - 36, 44)
+                 bundleURL:bundleURL];
+        [content addSubview:dragView];
+        guideTile = dragView;
+    }
     guidePanel.contentView = content;
-    if (fly) {
+    if (draggable && fly) {
         guideTile.hidden = YES;
         guidePanel.alphaValue = 0;
         beginFlight(click, bundleURL, guideTile.frame.size);

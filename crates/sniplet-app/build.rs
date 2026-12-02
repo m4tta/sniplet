@@ -13,9 +13,15 @@ fn main() {
         println!("cargo:rustc-link-arg=/STACK:8388608");
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        // The Screen Recording guide that floats beside System Settings.
+        // The permission guide that floats beside System Settings.
         println!("cargo:rerun-if-changed=native/permission_guide.m");
-        for framework in ["AppKit", "CoreGraphics", "CoreImage", "QuartzCore"] {
+        for framework in [
+            "AppKit",
+            "ApplicationServices",
+            "CoreGraphics",
+            "CoreImage",
+            "QuartzCore",
+        ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
         cc::Build::new()

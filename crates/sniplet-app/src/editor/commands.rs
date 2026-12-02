@@ -211,6 +211,11 @@ impl Editor {
                 if !crate::screen_access::allows_capture(self) {
                     return;
                 }
+                if matches!(command, Command::Scroll | Command::ScrollUp)
+                    && !crate::screen_access::allows_input(self)
+                {
+                    return;
+                }
                 let request = capture::CaptureRequest {
                     command,
                     region: self.scroll_region,
