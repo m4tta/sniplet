@@ -52,9 +52,23 @@ const SETTINGS_URL: &str =
 
 const MESSAGE: &str = "To capture, allow Sniplet in System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen Sniplet.";
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    /// Opens System Settings at the Screen Recording list and floats a panel beside it with
+    /// a Sniplet tile to drag into the list. See `native/permission_guide.m`.
+    fn sniplet_show_screen_recording_guide();
+}
+
 fn open_settings(s: &mut Editor) {
     if let Some(access) = &mut s.screen_access {
         access.settings_opened = true;
+    }
+    // The guide uses AppKit, so it must run on the main thread, where button presses run.
+    #[cfg(target_os = "macos")]
+    if objc2::MainThreadMarker::new().is_some() {
+        // SAFETY: the guide takes no arguments and runs on the main thread, as AppKit needs.
+        unsafe { sniplet_show_screen_recording_guide() };
+        return;
     }
     if let Err(error) = std::process::Command::new("open").arg(SETTINGS_URL).spawn() {
         s.status = format!("Could not open System Settings: {error}");
@@ -151,7 +165,7 @@ pub fn setup_card(access: &ScreenAccess, has_image: bool, k: &Kit) -> El {
             2,
             if opened { Mark::Current } else { Mark::Next },
             "Turn on Sniplet",
-            Some("Find Sniplet in the list and turn on its switch."),
+            Some("Drag Sniplet into the list, or turn on its switch if it is there."),
             None,
         ))
         .child(if has_image {

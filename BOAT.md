@@ -1,25 +1,17 @@
 # Testing on boat
 
-Agents edit Sniplet on the local machine. Builds, tests, and the running app go to a
-[boat.dev](https://docs.boat.dev) VM. Each T3 thread has its own VM, and
-`scripts/boat.py` is the only way to use it.
+A [boat.dev](https://docs.boat.dev) VM can build, test, and run Sniplet on Linux. Each T3
+thread has its own VM, and `scripts/boat.py` is the only way to use it.
 
 ## Rules
 
-1. **Default to the VM.** Build, test, and run the app on this thread's VM. This covers
-   `cargo build`, `cargo test`, `cargo check`, `cargo clippy`, `scripts/verify.sh`,
-   `--self-test`, Windows compile checks, and all computer use on the app. Do not compile
-   on the local machine.
-   Local `git` and `cargo fmt` are fine.
-2. **Another machine only when the user names it.** If the user says where to test (for
-   example "test on my PC" or "use yarr-dev"), do that and do not start a VM.
-3. **One VM per thread, one agent per VM.** The tool names the VM
+1. **One VM per thread, one agent per VM.** The tool names the VM
    `sniplet-<T3CODE_THREAD_ID>` and touches only that VM. Never use `boat` on another
    thread's VM. Never stop, delete, or change a VM that this thread did not create.
-4. **Only the thread's main agent runs `boat.py`.** Subagents in the same thread have the
+2. **Only the thread's main agent runs `boat.py`.** Subagents in the same thread have the
    same thread ID, so they would share the VM. If you need a second copy of the app, start
    a new T3 thread. It gets its own VM.
-5. **Stop the VM when the work is done:** `python scripts/boat.py down`.
+3. **Stop the VM when the work is done:** `python scripts/boat.py down`.
 
 ## Commands
 
@@ -117,9 +109,8 @@ real 1920 × 1080 capture, pointer and keyboard input, and the global capture ho
 
 The VM does not prove Windows or macOS behavior, Wayland, mixed DPI, or GPU rendering.
 `check windows` compiles and lints Windows-only code, but nothing runs on Windows. Code
-under `cfg(target_os = "macos")` is not compiled at all. The tray was not checked. If your
-change touches any of these, say so in your report and ask the user if they want a run on
-a machine that they name.
+under `cfg(target_os = "macos")` is not compiled at all. The tray was not checked. Test changes to
+these on a machine that can run them.
 
 ## Secrets
 

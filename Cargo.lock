@@ -5234,6 +5234,7 @@ name = "sniplet-app"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "cc",
  "embed-resource",
  "getrandom 0.3.4",
  "global-hotkey",
