@@ -31,7 +31,10 @@ pub use capture::{
 };
 pub use clipboard::Clipboard;
 pub use error::{PlatformError, Result};
-pub use export::{default_export_directory, export_image, image_at_1x, sanitize_filename};
+pub use export::{
+    auto_save_path, default_export_directory, export_image, image_at_1x, reserve_auto_save_path_at,
+    sanitize_filename,
+};
 pub use image::RgbaImage;
 #[cfg(windows)]
 pub use ocr::recognize_text_native_windows;
@@ -42,7 +45,8 @@ pub use scroll::{
     capture_scrolling_region,
 };
 pub use settings::{
-    AnnotationColor, ExportFormat, HotkeySettings, Settings, SettingsStore, ThemePreference,
+    AnnotationColor, AutoSave, ExportFormat, HotkeySettings, Settings, SettingsStore,
+    ThemePreference,
 };
 pub use system_shortcuts::{SystemShortcut, system_shortcuts};
 pub use upload::{CloudUploadConfig, UploadedImage, s3_credentials_available, upload_image};

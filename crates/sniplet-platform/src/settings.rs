@@ -26,6 +26,45 @@ impl ExportFormat {
     }
 }
 
+/// Automatic save into the screenshots folder, with no dialog.
+/// `enabled` is the main switch. While it is off, nothing saves automatically, and the
+/// three options keep their values. While it is on, each option picks one trigger, and
+/// any mix is valid. Only the `saves_on_*` methods decide behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoSave {
+    pub enabled: bool,
+    pub on_capture: bool,
+    pub on_copy: bool,
+    pub on_save: bool,
+}
+
+impl Default for AutoSave {
+    /// Off. When the user turns it on, captures save at once.
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            on_capture: true,
+            on_copy: false,
+            on_save: false,
+        }
+    }
+}
+
+impl AutoSave {
+    pub const fn saves_on_capture(&self) -> bool {
+        self.enabled && self.on_capture
+    }
+
+    pub const fn saves_on_copy(&self) -> bool {
+        self.enabled && self.on_copy
+    }
+
+    pub const fn saves_on_save(&self) -> bool {
+        self.enabled && self.on_save
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePreference {
@@ -125,6 +164,7 @@ pub struct Settings {
     pub hide_after_export: bool,
     pub always_on_top: bool,
     pub screenshot_directory: Option<PathBuf>,
+    pub auto_save: AutoSave,
     pub downscale_on_save: bool,
     pub window_capture: WindowCaptureStyle,
     pub scroll_max_frames: usize,
@@ -150,6 +190,7 @@ impl Default for Settings {
             hide_after_export: true,
             always_on_top: false,
             screenshot_directory: None,
+            auto_save: AutoSave::default(),
             downscale_on_save: false,
             window_capture: WindowCaptureStyle::default(),
             scroll_max_frames: 40,
@@ -271,6 +312,12 @@ mod tests {
                 alpha: 4,
             },
             screenshot_directory: Some(directory.path().join("Screenshots")),
+            auto_save: AutoSave {
+                enabled: true,
+                on_capture: false,
+                on_copy: true,
+                on_save: true,
+            },
             downscale_on_save: true,
             window_capture: WindowCaptureStyle {
                 background: crate::WindowBackground::Solid,
@@ -327,10 +374,52 @@ mod tests {
         assert_eq!(settings.format, ExportFormat::Png);
         assert_eq!(settings.hotkeys, HotkeySettings::default());
         assert!(settings.screenshot_directory.is_none());
+        assert_eq!(settings.auto_save, AutoSave::default());
         assert!(!settings.downscale_on_save);
         assert_eq!(settings.window_capture, WindowCaptureStyle::default());
         assert_eq!(settings.scroll_max_frames, 40);
         assert_eq!(settings.scroll_settle_ms, 250);
+    }
+
+    #[test]
+    fn auto_save_defaults_to_off_and_partial_json_fills_the_rest() {
+        let off = AutoSave::default();
+        assert_eq!(
+            off,
+            AutoSave {
+                enabled: false,
+                on_capture: true,
+                on_copy: false,
+                on_save: false,
+            }
+        );
+        assert!(!off.saves_on_capture() && !off.saves_on_copy() && !off.saves_on_save());
+        let settings: Settings = serde_json::from_str(r#"{"auto_save":{"on_copy":true}}"#).unwrap();
+        assert_eq!(
+            settings.auto_save,
+            AutoSave {
+                enabled: false,
+                on_capture: true,
+                on_copy: true,
+                on_save: false,
+            }
+        );
+    }
+
+    #[test]
+    fn auto_save_options_act_only_while_the_main_switch_is_on() {
+        let all = AutoSave {
+            enabled: true,
+            on_capture: true,
+            on_copy: true,
+            on_save: true,
+        };
+        assert!(all.saves_on_capture() && all.saves_on_copy() && all.saves_on_save());
+        let off = AutoSave {
+            enabled: false,
+            ..all
+        };
+        assert!(!off.saves_on_capture() && !off.saves_on_copy() && !off.saves_on_save());
     }
 
     #[test]

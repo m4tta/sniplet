@@ -120,7 +120,7 @@ pub fn start(request: CaptureRequest, editor: &mut Editor) -> Result<(), String>
                         match page {
                             Ok(document) => {
                                 editor.scroll_image = Some(document.shared_original());
-                                copy_capture_if_enabled(editor, &document);
+                                after(editor, &document, true);
                                 editor.load(
                                     document,
                                     "Scrolling capture · frame added · scroll, then choose Append scrolling frame from the Sniplet menu",
@@ -136,7 +136,7 @@ pub fn start(request: CaptureRequest, editor: &mut Editor) -> Result<(), String>
                     }
                 }
                 Ok(Captured::Screen(document, scale_factor)) => {
-                    copy_capture_if_enabled(editor, &document);
+                    after_capture(editor, &document);
                     editor.load(document, "Screen captured");
                     editor.set_measure_scale(scale_factor);
                 }
@@ -185,7 +185,7 @@ pub(crate) fn scroll_selected(
     if !matches!(command, Command::Scroll | Command::ScrollUp) {
         let document = Document::new(crop_image(source, rect));
         editor.send(move |editor, _| {
-            copy_capture_if_enabled(editor, &document);
+            after_capture(editor, &document);
             editor.scroll_region = Some(ScrollRegion { monitor, rect });
             editor.scroll_image = Some(document.shared_original());
             editor.load(
@@ -248,7 +248,7 @@ pub(crate) fn scroll_selected(
                         } else {
                             format!("Scrolling capture · {frame_count} frames · {stop:?}")
                         };
-                        copy_capture_if_enabled(editor, &document);
+                        after_capture(editor, &document);
                         editor.load(document, &status);
                         editor.set_measure_scale(scale_factor);
                     }
@@ -306,7 +306,7 @@ pub(crate) fn window(id: u32, editor: &mut Editor, delay: Duration) {
             };
             match result {
                 Ok((document, scale_factor, warning)) => {
-                    copy_capture_if_enabled(editor, &document);
+                    after_capture(editor, &document);
                     editor.load(document, warning.as_deref().unwrap_or("Window captured"));
                     editor.set_measure_scale(scale_factor);
                 }
@@ -318,8 +318,15 @@ pub(crate) fn window(id: u32, editor: &mut Editor, delay: Duration) {
     );
 }
 
-/// Copy a new capture's original pixels when Settings asks for it.
-pub(crate) fn copy_capture_if_enabled(editor: &Editor, document: &Document) {
+/// What a new capture does before it loads: copy its original pixels, and save them into
+/// the screenshots folder, when Settings asks for each.
+pub(crate) fn after_capture(editor: &mut Editor, document: &Document) {
+    after(editor, document, false);
+}
+
+/// The work after a capture; a `frame` is another frame of the open document.
+pub(crate) fn after(editor: &mut Editor, document: &Document, frame: bool) {
+    editor.auto_save_capture(document, frame);
     if editor.settings.auto_copy {
         editor.inbox.spawn(
             crate::clipboard_jobs::copy(crate::clipboard_jobs::Source::Original(document.clone())),

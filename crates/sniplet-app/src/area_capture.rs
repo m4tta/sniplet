@@ -374,7 +374,7 @@ fn capture_and_load(
             }
             match result {
                 Ok((document, scale)) => {
-                    capture::copy_capture_if_enabled(editor, &document);
+                    capture::after_capture(editor, &document);
                     editor.scroll_region = None;
                     editor.scroll_image = None;
                     if matches!(command, Command::Area) {

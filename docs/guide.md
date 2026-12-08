@@ -61,8 +61,25 @@ changing the image. Ctrl/Cmd + O recognizes the current selection. The
 application menu also includes text recognition and QR decoding for the
 current image or selection.
 
-Save PNG/JPEG/WebP through the native save dialog. Ctrl/Cmd + Shift + S saves
-an editable `.sniplet` project and its `.source.png` companion; keep them together.
+Save PNG/JPEG/WebP through the native save dialog. The main switch **Save
+screenshots automatically** in Settings turns on automatic save into the
+screenshots folder, with no dialog. Three options below it select the moments.
+They work alone or together:
+
+- **When you capture** saves each new capture. It is on when you turn on the main switch.
+- **When you copy** also saves the image each time you copy it.
+- **When you press Ctrl/Cmd + S** saves to the folder instead of opening the save dialog.
+
+With the main switch on and all three options off, nothing saves, and the main switch says so.
+With the main switch off, nothing saves automatically. The options keep their values.
+
+Files are named like `Sniplet 2026-12-08 at 14.03.22.png`. Sniplet never
+replaces an older file. One screenshot makes one file: a copy or save of the same
+image writes that file again, so it has your latest edits. A copy or save of a
+selection makes its own new file, and the file of the full screenshot does not change. Images you open from
+disk are not saved on capture. A failed automatic save shows an error and does not
+stop the copy. With the main switch or **When you press Ctrl/Cmd + S** off, Ctrl/Cmd + S opens the save dialog.
+Ctrl/Cmd + Shift + S saves an editable `.sniplet` project and its `.source.png` companion; keep them together.
 Existing `.clippy` projects also open in Sniplet.
 The application ID and preferences namespace are `io.github.m4tta.sniplet`.
 Drag the dotted file button, labeled `Drag'n'Drop Image`, into Finder or another
@@ -97,8 +114,8 @@ destination**, because its fields are checked together.
 General includes appearance, **Launch at startup**, keeping the editor on top,
 and updates. Capture includes the window screenshot background, automatic
 clipboard copy, hiding the editor after export, and the scrolling frame limit
-and speed. Save & Share includes the screenshots folder, image format, 1× saving
-for Retina captures, and the upload destination. Saving at 1× keeps the
+and speed. Save & Share includes the screenshots folder, the automatic save
+switch and its three options, image format, 1× saving for Retina captures, and the upload destination. Saving at 1× keeps the
 editable capture and clipboard at full resolution.
 Turn on Launch at startup to start Sniplet in the tray when you sign in.
 The editor stays closed until you use a capture shortcut or open it from the tray.

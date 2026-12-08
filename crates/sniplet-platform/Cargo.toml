@@ -24,6 +24,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
 velopack = "=1.2.161"
 xcap = "=0.9.8"
+jiff = "1.1.0"
 
 [target.'cfg(not(windows))'.dependencies]
 wallpaper = { version = "3.2", default-features = false }
