@@ -178,6 +178,12 @@ pub struct Editor {
     default_measure_scale: f32,
     physical_units: bool,
     last_saved: Option<PathBuf>,
+    /// This document's file in the screenshots folder, once an automatic save has chosen it.
+    auto_saved: Option<PathBuf>,
+    /// A new capture's automatic file, which the next `load` takes.
+    next_auto_saved: Option<PathBuf>,
+    /// A failed automatic save of a new capture, which the next `load` shows over its label.
+    next_status: Option<String>,
     /// A manual scrolling capture's page so far, and its area.
     pub scroll_image: Option<Arc<image::RgbaImage>>,
     pub scroll_region: Option<crate::capture::ScrollRegion>,
@@ -258,6 +264,9 @@ impl Editor {
             default_measure_scale: scale,
             physical_units: false,
             last_saved: None,
+            auto_saved: None,
+            next_auto_saved: None,
+            next_status: None,
             scroll_image: None,
             scroll_region: None,
             last_capture: None,
@@ -290,7 +299,8 @@ impl Editor {
         self.panel = None;
         self.recognized_text = None;
         self.last_saved = None;
-        self.status = label.to_owned();
+        self.auto_saved = self.next_auto_saved.take();
+        self.status = self.next_status.take().unwrap_or_else(|| label.to_owned());
         match unedited {
             // A capture with nothing on it is its own preview. Show it now, rather than the
             // last image until a render finishes; a render still running is for that image.

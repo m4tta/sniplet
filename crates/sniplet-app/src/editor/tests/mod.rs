@@ -6,6 +6,7 @@ use sniplet_core::{Annotation, AnnotationKind, Document, Point as ImagePoint};
 
 use super::Editor;
 
+mod auto_save;
 mod drawing;
 mod panels;
 mod sizes;

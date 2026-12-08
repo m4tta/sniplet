@@ -1,5 +1,12 @@
 //! Menu, toolbar and shortcut commands: files, the clipboard, captures and the camera.
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use rune::{FileDialogOptions, Tx};
 use sniplet_core::{
@@ -65,11 +72,23 @@ struct ImageInsertion {
     append: bool,
 }
 
+/// What a copy remembers from its start until it ends.
+pub(super) struct Copying {
+    preview_revision: u64,
+    load_revision: u64,
+    hide: bool,
+    saving: Option<Export>,
+}
+
 /// What Copy, Save, Upload, Pin, OCR and a drag export: the scene, and the preview's pixels
 /// when they are exactly its render, so a worker need not render it again.
+#[derive(Clone)]
 pub(crate) struct Export {
     scene: Scene,
     rendered: Option<Arc<image::RgbaImage>>,
+    /// The export is a crop of a selection, not the document: an automatic save gives it
+    /// its own file. Set where the export is made, from the state that made it.
+    selection: bool,
 }
 
 impl Export {
@@ -95,6 +114,7 @@ impl Editor {
         self.clear_measure();
         match command {
             Command::Open => self.open(tx),
+            Command::Save if self.settings.auto_save.saves_on_save() => self.save_to_folder(),
             Command::Save => self.save(false, tx),
             Command::SaveProject => self.save(true, tx),
             Command::Copy => self.copy_image(),
@@ -299,10 +319,12 @@ impl Editor {
             Some(rect) => Export {
                 scene: document.snapshot().cropped_to(rect),
                 rendered: None,
+                selection: true,
             },
             None => Export {
                 scene: document.snapshot(),
                 rendered: self.current_preview(),
+                selection: false,
             },
         })
     }
@@ -340,28 +362,54 @@ impl Editor {
     }
 
     fn copy_image(&mut self) {
-        let Ok(export) = self
-            .export()
-            .inspect_err(|error| self.status = error.to_string())
-        else {
+        let Some((export, copying)) = self.begin_copy() else {
             return;
         };
-        let revision = self.preview_revision;
-        let hide =
-            self.selection.is_none() && self.settings.hide_after_export && crate::shell::has_tray();
         self.inbox.spawn(
             clipboard_jobs::copy(Source::Rendered(export)),
-            move |this, result, _| {
-                if this.preview_revision != revision || matches!(result, Ok(None)) {
-                    return;
-                }
-                let copied = result.is_ok();
-                this.result(result.map(|_| ()), "Image copied");
-                if copied && hide {
-                    crate::shell::hide_editor();
-                }
-            },
+            move |this, result, _| this.finish_copy(result, copying),
         );
+    }
+
+    /// The export a copy renders, and what the copy needs to know when it ends.
+    pub(super) fn begin_copy(&mut self) -> Option<(Export, Copying)> {
+        let export = self
+            .export()
+            .inspect_err(|error| self.status = error.to_string())
+            .ok()?;
+        let copying = Copying {
+            preview_revision: self.preview_revision,
+            load_revision: self.load_revision,
+            hide: self.hides_after_export(),
+            saving: self
+                .settings
+                .auto_save
+                .saves_on_copy()
+                .then(|| export.clone()),
+        };
+        Some((export, copying))
+    }
+
+    /// A copy ended. An edit made meanwhile hides its status, but a good copy of the same
+    /// document is still saved; a failed or superseded copy saves nothing.
+    pub(super) fn finish_copy(&mut self, result: anyhow::Result<Option<()>>, copying: Copying) {
+        if matches!(result, Ok(None)) {
+            return;
+        }
+        let copied = result.is_ok();
+        let unchanged = self.preview_revision == copying.preview_revision;
+        if unchanged {
+            self.result(result.map(|_| ()), "Image copied");
+        }
+        if copied
+            && self.load_revision == copying.load_revision
+            && let Some(export) = copying.saving
+        {
+            self.auto_save(export, true, false);
+        }
+        if copied && unchanged && copying.hide {
+            crate::shell::hide_editor();
+        }
     }
 
     pub(super) fn copy_color(&mut self) {
@@ -456,6 +504,7 @@ impl Editor {
             Some(document) if project => Export {
                 scene: document.snapshot(),
                 rendered: None,
+                selection: false,
             },
             Some(_) => match self.export() {
                 Ok(export) => export,
@@ -464,15 +513,8 @@ impl Editor {
             None => return,
         };
         let format = self.settings.format;
-        let scale = if self.settings.downscale_on_save {
-            export.scene.source_scale_factor().unwrap_or(1.0)
-        } else {
-            1.0
-        };
-        let hide = !project
-            && self.selection.is_none()
-            && self.settings.hide_after_export
-            && crate::shell::has_tray();
+        let scale = self.save_scale(&export);
+        let hide = !project && self.hides_after_export();
         let directory = self
             .settings
             .screenshot_directory
@@ -528,6 +570,118 @@ impl Editor {
                 },
             );
         });
+    }
+
+    fn save_scale(&self, export: &Export) -> f32 {
+        if self.settings.downscale_on_save {
+            export.scene.source_scale_factor().unwrap_or(1.0)
+        } else {
+            1.0
+        }
+    }
+
+    fn hides_after_export(&self) -> bool {
+        self.selection.is_none() && self.settings.hide_after_export && crate::shell::has_tray()
+    }
+
+    /// Ctrl/Cmd+S with automatic save on: write into the screenshots folder, no dialog.
+    fn save_to_folder(&mut self) {
+        match self.export() {
+            Ok(export) => {
+                let hide = self.hides_after_export();
+                self.auto_save(export, false, hide);
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    /// A new capture, saved into the screenshots folder when Settings asks. The file is
+    /// this document's: `load` takes the path, so a later copy or save writes the same file.
+    /// A `frame` is another frame of the open document, so it rewrites that document's file.
+    pub(crate) fn auto_save_capture(&mut self, document: &Document, frame: bool) {
+        self.next_auto_saved = None;
+        self.next_status = None;
+        if !self.settings.auto_save.saves_on_capture() {
+            return;
+        }
+        // The open document keeps its own file: a new capture can join it and not replace it.
+        let open = (!frame).then(|| self.auto_saved.take());
+        let export = Export {
+            scene: document.snapshot(),
+            rendered: None,
+            // A new capture is a whole image, whatever the previous document had selected.
+            selection: false,
+        };
+        // `load` would overwrite a save error with its label, so it keeps the error.
+        if !self.auto_save(export, false, false) {
+            self.next_status = Some(self.status.clone());
+        }
+        self.next_auto_saved = match open {
+            Some(open) => std::mem::replace(&mut self.auto_saved, open),
+            None => self.auto_saved.clone(),
+        };
+    }
+
+    /// Write `export` to an automatic file. A whole image goes to this document's file: the
+    /// first call picks and reserves the path, and sets it before the job starts, so a copy
+    /// or save that follows in the same moment writes the same file. A selection never
+    /// touches that file: it gets a new one each time. `copied` words the status for a copy.
+    fn auto_save(&mut self, export: Export, copied: bool, hide: bool) -> bool {
+        let selection = export.selection;
+        let existing = if selection {
+            None
+        } else {
+            self.auto_saved.clone()
+        };
+        let path = match existing {
+            Some(path) => path,
+            None => match sniplet_platform::auto_save_path(&self.settings) {
+                Ok(path) => path,
+                Err(error) => {
+                    self.status = error.to_string();
+                    return false;
+                }
+            },
+        };
+        if !selection {
+            self.auto_saved = Some(path.clone());
+        }
+        let scale = self.save_scale(&export);
+        let revision = self.preview_revision;
+        let load_revision = self.load_revision;
+        self.inbox.spawn(
+            auto_save_job(export, path.clone(), scale),
+            move |this, result, _| {
+                // A new document has its own file, and no use for a late result.
+                let current = if selection {
+                    this.load_revision == load_revision
+                } else {
+                    this.auto_saved.as_ref() == Some(&path)
+                };
+                if !current {
+                    return;
+                }
+                let saved = result.is_ok();
+                if saved {
+                    this.last_saved = Some(path.clone());
+                } else if !selection && !path.exists() {
+                    // The failed write removed the reserved file: the next save picks a new
+                    // name, and cannot write over a file made under this one.
+                    this.auto_saved = None;
+                }
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let message = if copied {
+                    format!("Image copied · saved {name}")
+                } else {
+                    format!("Saved {}", path.display())
+                };
+                this.result(result, &message);
+                if saved && hide && this.preview_revision == revision {
+                    crate::shell::hide_editor();
+                }
+            },
+        );
+        true
     }
 
     pub(super) fn recognize(&mut self, qr_only: bool) {
@@ -624,6 +778,9 @@ impl Editor {
             self.load(Document::new(image), label);
             return;
         };
+        // An added capture's automatic file is not this document's file.
+        self.next_auto_saved = None;
+        self.next_status = None;
         let origin = if append {
             ImagePoint::new(document.width() as f32, 0.0)
         } else {
@@ -743,6 +900,37 @@ pub(super) fn upload_key() -> anyhow::Result<String> {
     Ok(format!("Sniplet-{millis}-{:016x}.png", getrandom::u64()?))
 }
 
+/// The work of one automatic save, for a worker thread. Saves take a number now, and only
+/// one writes at a time. A save skips its write when a later save of the same file has
+/// written, so the file always has the latest edits.
+fn auto_save_job(
+    export: Export,
+    path: PathBuf,
+    scale: f32,
+) -> impl FnOnce() -> anyhow::Result<()> + Send + 'static {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    static WRITTEN: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+    let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
+    move || {
+        let mut written = WRITTEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if written.get(&path).is_some_and(|&newer| newer > ticket) {
+            return Ok(());
+        }
+        if let Err(error) = write_export(export, &path, false, scale) {
+            // The path was reserved as an empty file. A failed write leaves no empty file,
+            // and never removes a file that has content.
+            if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == 0) {
+                let _ = std::fs::remove_file(&path);
+            }
+            return Err(error);
+        }
+        written.insert(path, ticket);
+        Ok(())
+    }
+}
+
 /// Write an image export, or a project with its source image beside it.
 fn write_export(
     export: Export,
@@ -771,4 +959,50 @@ fn write_export(
         sniplet_platform::export_image(&image, path, chosen)?;
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    fn export() -> Export {
+        Export {
+            scene: Document::new(sniplet_core::demo_image(20, 10)).snapshot(),
+            rendered: None,
+            selection: false,
+        }
+    }
+
+    #[test]
+    fn a_failed_write_removes_the_empty_reserved_file_and_keeps_a_file_with_content() {
+        let folder = tempfile::tempdir().unwrap();
+        let now = jiff::civil::date(2026, 12, 8).at(14, 3, 22, 0);
+        let reserve = || {
+            sniplet_platform::reserve_auto_save_path_at(
+                folder.path(),
+                sniplet_platform::ExportFormat::Png,
+                now,
+            )
+            .unwrap()
+        };
+        let read_only = |path: &PathBuf| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        };
+        // Skip as root, which can write a read-only file.
+        let empty = reserve();
+        read_only(&empty);
+        if std::fs::OpenOptions::new().write(true).open(&empty).is_ok() {
+            return;
+        }
+        assert!(auto_save_job(export(), empty.clone(), 1.0)().is_err());
+        assert!(!empty.exists());
+
+        let full = reserve();
+        std::fs::write(&full, b"keep").unwrap();
+        read_only(&full);
+        assert!(auto_save_job(export(), full.clone(), 1.0)().is_err());
+        assert_eq!(std::fs::read(&full).unwrap(), b"keep");
+    }
 }

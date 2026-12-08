@@ -49,3 +49,4 @@ objc2-service-management = { version = "0.3.2", default-features = false, featur
 [dev-dependencies]
 qrcode = "0.14"
 tempfile = "3"
+jiff = "1.1.0"

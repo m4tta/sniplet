@@ -4,7 +4,7 @@ use rune::{
     Env, FileDialogKind, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime,
     ShortcutError,
 };
-use sniplet_platform::{ExportFormat, SettingsStore, ThemePreference, WindowBackground};
+use sniplet_platform::{AutoSave, ExportFormat, SettingsStore, ThemePreference, WindowBackground};
 
 use super::*;
 
@@ -230,11 +230,23 @@ fn tabs_and_controls_fit_the_minimum_window_in_both_themes() {
             let controls: &[&str] = match page {
                 Page::Capture => &["window-wallpaper", "window-trim", "window-padding"],
                 Page::Shortcuts => &["hotkey-0", "hotkey-7", "reset-hotkeys"],
-                Page::Share => &["save-format", "upload-enabled"],
+                Page::Share => &["auto-save-enabled", "save-format", "upload-enabled"],
                 Page::General => &["theme-dark", "always-on-top"],
             };
             for key in controls {
                 assert!(h.right(key) <= 560.0, "{key}");
+            }
+            if page == Page::Share {
+                // The indented options show only while the main switch is on.
+                h.click("auto-save-enabled");
+                for key in [
+                    "auto-save-on-capture",
+                    "auto-save-on-copy",
+                    "auto-save-on-save",
+                ] {
+                    assert!(h.right(key) <= 560.0, "{key}");
+                }
+                h.click("auto-save-enabled");
             }
         }
     }
@@ -406,6 +418,77 @@ fn file_pickers_save_choices_and_reject_unreadable_wallpapers() {
 }
 
 #[test]
+fn auto_save_options_show_under_the_main_switch_and_change_only_their_own_field() {
+    const OPTIONS: [&str; 3] = [
+        "auto-save-on-capture",
+        "auto-save-on-copy",
+        "auto-save-on-save",
+    ];
+    let mut h = Harness::new(Page::Share, (680.0, 1400.0), true);
+    assert_eq!(h.settings().auto_save, AutoSave::default());
+    for key in OPTIONS {
+        assert!(
+            h.ui.find(key).is_none(),
+            "{key} shows while the main switch is off"
+        );
+    }
+
+    h.click("auto-save-enabled");
+    let base = AutoSave {
+        enabled: true,
+        ..AutoSave::default()
+    };
+    assert_eq!(h.settings().auto_save, base);
+    h.until("the save", |h| h.saved().auto_save == base);
+    for key in OPTIONS {
+        assert!(
+            h.ui.find(key).is_some(),
+            "{key} is missing while the main switch is on"
+        );
+    }
+
+    let flips = [
+        AutoSave {
+            on_capture: !base.on_capture,
+            ..base
+        },
+        AutoSave {
+            on_copy: !base.on_copy,
+            ..base
+        },
+        AutoSave {
+            on_save: !base.on_save,
+            ..base
+        },
+    ];
+    for (key, expected) in OPTIONS.into_iter().zip(flips) {
+        h.click(key);
+        assert_eq!(h.settings().auto_save, expected, "{key}");
+        h.until("the save", |h| h.saved().auto_save == expected);
+        h.click(key);
+        assert_eq!(h.settings().auto_save, base, "{key}");
+        h.until("the save", |h| h.saved().auto_save == base);
+    }
+
+    // Off hides the options and keeps their values for the next time it is on.
+    h.click("auto-save-on-copy");
+    h.click("auto-save-enabled");
+    let off = AutoSave {
+        enabled: false,
+        on_copy: true,
+        ..AutoSave::default()
+    };
+    assert_eq!(h.settings().auto_save, off);
+    h.until("the save", |h| h.saved().auto_save == off);
+    for key in OPTIONS {
+        assert!(
+            h.ui.find(key).is_none(),
+            "{key} shows after the main switch turns off"
+        );
+    }
+}
+
+#[test]
 fn upload_validates_before_saving_and_turns_off() {
     let mut h = Harness::new(Page::Share, (680.0, 1400.0), true);
     h.click("upload-enabled");
@@ -530,9 +613,18 @@ fn settings_snapshots() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/settings-snapshots");
     std::fs::create_dir_all(&out).unwrap();
     for theme in [ThemePreference::Light, ThemePreference::Dark] {
-        for page in Page::ALL {
+        // Save & Share twice: as it starts, and with automatic save on, for its nested options.
+        let shots = Page::ALL
+            .into_iter()
+            .map(|page| (page, false))
+            .chain([(Page::Share, true)]);
+        for (page, auto_save) in shots {
             let settings = Settings {
                 theme,
+                auto_save: AutoSave {
+                    enabled: auto_save,
+                    ..AutoSave::default()
+                },
                 window_capture: sniplet_platform::WindowCaptureStyle {
                     background: WindowBackground::Solid,
                     ..Default::default()
@@ -541,7 +633,11 @@ fn settings_snapshots() {
             };
             let mut ui = SettingsUi::new(&Editor::new(None, settings, 1.0), page);
             ui.upload_open = page == Page::Share;
-            let path = out.join(format!("{}-{theme:?}.png", page.title().replace(' ', "")));
+            let state = if auto_save { "-AutoSaveOn" } else { "" };
+            let path = out.join(format!(
+                "{}{state}-{theme:?}.png",
+                page.title().replace(' ', "")
+            ));
             rune::App::new(app_spec())
                 .init(move || ui)
                 .args(vec![

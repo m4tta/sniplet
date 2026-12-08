@@ -6,12 +6,58 @@ use std::{
 use directories::UserDirs;
 use image::{RgbImage, RgbaImage};
 
-use crate::{ExportFormat, PlatformError, Result};
+use crate::{ExportFormat, PlatformError, Result, Settings};
 
 pub fn default_export_directory() -> Result<PathBuf> {
     let user = UserDirs::new().ok_or(PlatformError::UserDirectoryUnavailable)?;
     let base = user.picture_dir().unwrap_or_else(|| user.home_dir());
     Ok(base.join("Sniplet"))
+}
+
+/// A new, empty file for an automatic save: `Sniplet 2026-12-08 at 14.03.22.png` in the
+/// screenshots folder, local time now. The file is created, so no other save can pick it.
+pub fn auto_save_path(settings: &Settings) -> Result<PathBuf> {
+    let directory = match &settings.screenshot_directory {
+        Some(directory) => directory.clone(),
+        None => default_export_directory()?,
+    };
+    let now = jiff::ZonedDateTime::now().datetime();
+    reserve_auto_save_path_at(&directory, settings.format, now)
+}
+
+/// Pick the path for `now` and reserve it: create the folder, then create the file with
+/// `create_new`. A name that is taken gets ` (2)`, ` (3)` and so on, so a file is never
+/// reused, and two calls never return the same path.
+pub fn reserve_auto_save_path_at(
+    directory: &Path,
+    format: ExportFormat,
+    now: jiff::civil::DateTime,
+) -> Result<PathBuf> {
+    let write_error = |path: &Path, source| PlatformError::WriteFile {
+        path: path.to_owned(),
+        source,
+    };
+    std::fs::create_dir_all(directory).map_err(|source| write_error(directory, source))?;
+    let stem = now.strftime("Sniplet %Y-%m-%d at %H.%M.%S").to_string();
+    let extension = format.extension();
+    for n in 1.. {
+        let name = if n == 1 {
+            format!("{stem}.{extension}")
+        } else {
+            format!("{stem} ({n}).{extension}")
+        };
+        let path = directory.join(name);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(write_error(&path, error)),
+        }
+    }
+    unreachable!("an unbounded sequence has a free name")
 }
 
 /// Saving at 1x leaves the editable source and clipboard image at full resolution. An image
@@ -110,6 +156,78 @@ mod tests {
         for scale in [1.0, 0.0, f32::NAN, f32::INFINITY] {
             assert!(matches!(image_at_1x(&image, scale), Cow::Borrowed(same) if *same == image));
         }
+    }
+
+    #[test]
+    fn automatic_save_names_use_the_time_and_reserve_each_file() {
+        let root = tempfile::tempdir().unwrap();
+        // The folder does not exist yet: the call creates it.
+        let directory = root.path().join("shots");
+        let now = jiff::civil::date(2026, 12, 8).at(14, 3, 22, 0);
+        let reserve = |format| reserve_auto_save_path_at(&directory, format, now).unwrap();
+        let first = reserve(ExportFormat::Png);
+        assert_eq!(first, directory.join("Sniplet 2026-12-08 at 14.03.22.png"));
+        // No write between the calls: the second call still gets a new name.
+        let second = reserve(ExportFormat::Png);
+        assert_eq!(
+            second,
+            directory.join("Sniplet 2026-12-08 at 14.03.22 (2).png")
+        );
+        let jpeg = reserve(ExportFormat::Jpeg);
+        assert_eq!(jpeg, directory.join("Sniplet 2026-12-08 at 14.03.22.jpg"));
+        let third = reserve(ExportFormat::Png);
+        assert_eq!(
+            third,
+            directory.join("Sniplet 2026-12-08 at 14.03.22 (3).png")
+        );
+        let webp = reserve(ExportFormat::Webp);
+        assert_eq!(webp.extension().unwrap(), "webp");
+        for path in [&first, &second, &jpeg, &third, &webp] {
+            assert_eq!(std::fs::metadata(path).unwrap().len(), 0, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn export_writes_over_a_reserved_empty_file_in_every_format() {
+        let directory = tempfile::tempdir().unwrap();
+        let now = jiff::civil::date(2026, 12, 8).at(14, 3, 22, 0);
+        let image = RgbaImage::from_pixel(8, 6, image::Rgba([20, 40, 60, 255]));
+        for format in [ExportFormat::Png, ExportFormat::Jpeg, ExportFormat::Webp] {
+            let path = reserve_auto_save_path_at(directory.path(), format, now).unwrap();
+            export_image(&image, &path, format).unwrap();
+            assert_eq!(image::image_dimensions(&path).unwrap(), (8, 6));
+        }
+    }
+
+    #[test]
+    fn reserving_fails_when_the_folder_cannot_be_made() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("file");
+        std::fs::write(&file, b"x").unwrap();
+        let now = jiff::civil::date(2026, 12, 8).at(14, 3, 22, 0);
+        assert!(reserve_auto_save_path_at(&file.join("sub"), ExportFormat::Png, now).is_err());
+    }
+
+    #[test]
+    fn automatic_save_uses_the_screenshots_folder_or_the_default() {
+        let directory = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            screenshot_directory: Some(directory.path().to_owned()),
+            ..Settings::default()
+        };
+        let path = auto_save_path(&settings).unwrap();
+        assert_eq!(path.parent().unwrap(), directory.path());
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("Sniplet ")
+        );
+        let default = auto_save_path(&Settings::default()).unwrap();
+        assert_eq!(
+            default.parent().unwrap(),
+            default_export_directory().unwrap()
+        );
     }
 
     #[test]

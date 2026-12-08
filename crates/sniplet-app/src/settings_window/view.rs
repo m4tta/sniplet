@@ -823,6 +823,47 @@ fn share(s: &SettingsUi, k: &Kit) -> El {
                 .build(k)
                 .key("reset-screenshot-folder"),
         );
+    let auto_save = settings.auto_save;
+    let auto_save_hint =
+        if auto_save.enabled && !(auto_save.on_capture || auto_save.on_copy || auto_save.on_save) {
+            "Nothing saves until you turn on an option below."
+        } else {
+            "Into the screenshots folder, at the moments you pick."
+        };
+    // The options belong to the main switch: shown only while it is on, and indented under it.
+    let auto_save_options = if auto_save.enabled {
+        nested(
+            vec![
+                toggle(
+                    k,
+                    "auto-save-on-capture",
+                    "When you capture",
+                    "Each new capture, before you edit it.",
+                    auto_save.on_capture,
+                    |s, on| s.auto_save.on_capture = on,
+                ),
+                toggle(
+                    k,
+                    "auto-save-on-copy",
+                    "When you copy",
+                    "Each copy from the editor.",
+                    auto_save.on_copy,
+                    |s, on| s.auto_save.on_copy = on,
+                ),
+                toggle(
+                    k,
+                    "auto-save-on-save",
+                    "When you press Ctrl/Cmd + S",
+                    "Instead of the save dialog.",
+                    auto_save.on_save,
+                    |s, on| s.auto_save.on_save = on,
+                ),
+            ],
+            k,
+        )
+    } else {
+        el()
+    };
     page()
         .child(section(
             k,
@@ -831,10 +872,20 @@ fn share(s: &SettingsUi, k: &Kit) -> El {
                 .child(setting_row(
                     k,
                     "Screenshots folder",
-                    "The starting folder when you save a screenshot.",
+                    "Where automatic saves go and the save dialog opens.",
                     folder,
                 ))
                 .child(path_line(k, directory))
+                .child(rule(k))
+                .child(toggle(
+                    k,
+                    "auto-save-enabled",
+                    "Save screenshots automatically",
+                    auto_save_hint,
+                    auto_save.enabled,
+                    |s, on| s.auto_save.enabled = on,
+                ))
+                .child(auto_save_options)
                 .child(rule(k))
                 .child(setting_row(
                     k,
@@ -1075,6 +1126,14 @@ fn toggle(
         .build(k)
         .key(key);
     setting_row(k, title, description, switch)
+}
+
+/// Rows that belong to the row above: indented, each after its own indented rule.
+fn nested(rows: Vec<El>, k: &Kit) -> El {
+    rows.into_iter()
+        .fold(col().w_full().pl(20.0), |group, row| {
+            group.child(rule(k)).child(row)
+        })
 }
 
 /// A pressable choice tile, filled while it is the current choice.
